@@ -4,7 +4,7 @@ A retrieval-augmented generation (RAG) app that lets you upload PDFs and ask
 questions about them, with answers grounded in the actual document content.
 
 ## Demo
-
+https://rag-document-aysha.streamlit.app/
 
 ## How it works
 - User uploads one or more PDFs
