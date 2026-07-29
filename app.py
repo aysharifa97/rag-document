@@ -25,34 +25,52 @@ llm_client = load_llm_client()
 
 
 st.sidebar.header("Upload a document")
-uploaded_file = st.sidebar.file_uploader("Choose a PDF", type="pdf")
+uploaded_files = st.sidebar.file_uploader("Choose PDF(s)", type="pdf", accept_multiple_files=True)
 
-if uploaded_file is not None:
-    if "processed_file" not in st.session_state or st.session_state.processed_file != uploaded_file.name:
-        with st.spinner("Processing document..."):
-            reader = PdfReader(uploaded_file)
-            text = ""
-            for page in reader.pages:
-                text += page.extract_text()
+if uploaded_files:
+    file_names = [f.name for f in uploaded_files]
+    if "processed_files" not in st.session_state or st.session_state.processed_files != file_names:
+        with st.spinner("Processing documents..."):
+            all_chunks = []
+            all_metadatas = []
 
-            chunks = chunk_text(text)
+            for uploaded_file in uploaded_files:
+                reader = PdfReader(uploaded_file)
+                text = ""
+                for page in reader.pages:
+                    text += page.extract_text()
 
-            client_db = chromadb.Client()  
-            collection = client_db.get_or_create_collection(name="doc")
+                if not text.strip():
+                    st.sidebar.warning(f"Skipped {uploaded_file.name} — no extractable text.")
+                    continue
 
-            embeddings = embed_model.encode(chunks).tolist()
-            ids = [f"chunk_{i}" for i in range(len(chunks))]
-            collection.add(ids=ids, embeddings=embeddings, documents=chunks)
+                chunks = chunk_text(text)
+                chunks = [c for c in chunks if len(c.strip()) > 150]  # skip very short/sparse chunks
+
+                all_chunks.extend(chunks)
+                all_metadatas.extend([{"source": uploaded_file.name} for _ in chunks])
+
+            if not all_chunks:
+                st.sidebar.error("No content could be processed from any uploaded file.")
+                st.stop()
+
+            client_db = chromadb.Client()
+            collection = client_db.get_or_create_collection(name="docs")
+
+            embeddings = embed_model.encode(all_chunks).tolist()
+            ids = [f"chunk_{i}" for i in range(len(all_chunks))]
+            collection.add(ids=ids, embeddings=embeddings, documents=all_chunks, metadatas=all_metadatas)
 
             st.session_state.collection = collection
-            st.session_state.processed_file = uploaded_file.name
+            st.session_state.processed_files = file_names
 
-        st.sidebar.success(f"Processed {len(chunks)} chunks")
+        st.sidebar.success(f"Processed {len(all_chunks)} chunks from {len(uploaded_files)} file(s)")
+
 
 if "collection" in st.session_state:
     question = st.text_input("Ask a question about your document:")
-
-    if question:
+    show_comparison = st.checkbox("Compare with non-RAG answer (no document context)")
+    if question and question.strip():
         with st.spinner("Thinking..."):
             query_embedding = embed_model.encode(question).tolist()
             results = st.session_state.collection.query(
@@ -79,10 +97,24 @@ Answer:"""
 
         st.subheader("Answer")
         st.write(answer)
-
         with st.expander("View source chunks"):
             for i, chunk in enumerate(retrieved_chunks):
-                st.markdown(f"**Source {i+1}:**")
+                source_name = results["metadatas"][0][i].get("source", "unknown")
+                st.markdown(f"**Source {i+1}** (from *{source_name}*):")
                 st.text(chunk)
+        # with st.expander("View source chunks"):
+        #     for i, chunk in enumerate(retrieved_chunks):
+        #         st.markdown(f"**Source {i+1}:**")
+        #         st.text(chunk)
+        if show_comparison:
+            plain_response = llm_client.chat.completions.create(
+                model="llama-3.1-8b-instant",
+                messages=[{"role": "user", "content": question}]
+            )
+            st.subheader("Without RAG (model's general knowledge only)")
+            st.write(plain_response.choices[0].message.content)    
+    else:
+        if question == "":
+            pass  # don't show anything, just waiting for input                
 else:
     st.info("Upload a PDF in the sidebar to get started.")        
